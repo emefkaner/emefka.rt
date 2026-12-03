@@ -61,18 +61,19 @@ final class AppStore {
         computeSizes()
     }
 
+    /// Dateigroessen im Hintergrund ermitteln, in Paketen, damit die Oberflaeche fluessig bleibt.
     private func computeSizes() {
         let todo = assets.filter { sizes[$0.key] == nil }.map { ($0.key, $0.value) }
         guard !todo.isEmpty else { return }
-        Task.detached(priority: .utility) { [weak self] in
-            var batch: [String: Int64] = [:]
-            for (i, pair) in todo.enumerated() {
-                batch[pair.0] = Library.shared.fileSize(pair.1)
-                if batch.count >= 400 || i == todo.count - 1 {
-                    let done = batch
-                    batch = [:]
-                    await MainActor.run { self?.sizes.merge(done) { $1 } }
-                }
+        Task {
+            for start in stride(from: 0, to: todo.count, by: 400) {
+                let part = Array(todo[start..<min(start + 400, todo.count)])
+                let done = await Task.detached(priority: .utility) { () -> [String: Int64] in
+                    var batch: [String: Int64] = [:]
+                    for (id, asset) in part { batch[id] = Library.shared.fileSize(asset) }
+                    return batch
+                }.value
+                sizes.merge(done) { $1 }
             }
         }
     }

@@ -77,13 +77,17 @@ jobs:
           xcrun simctl bootstatus "$DEV" -b
           xcrun simctl install "$DEV" simbuild/Build/Products/Debug-iphonesimulator/DUBLICAT.app
           mkdir -p shots
+          # Das iPhone Duo hat zwei Displays: aussen (primary) und innen (primary-1).
+          shot() {
+            xcrun simctl io "$DEV" screenshot --display=primary "shots/$1-aussen.png" || xcrun simctl io "$DEV" screenshot "shots/$1.png" || true
+            xcrun simctl io "$DEV" screenshot --display=primary-1 "shots/$1-innen.png" || true
+          }
           xcrun simctl launch "$DEV" rt.emefka.dublicat; sleep 6
-          xcrun simctl io "$DEV" screenshot shots/1-start.png
+          shot 1-start
           xcrun simctl privacy "$DEV" grant photos rt.emefka.dublicat
           xcrun simctl terminate "$DEV" rt.emefka.dublicat || true
-          xcrun simctl launch "$DEV" rt.emefka.dublicat; sleep 8
-          xcrun simctl io "$DEV" screenshot shots/2-home.png
-          xcrun simctl io "$DEV" screenshot --display=primary-1 shots/3-home-inner.png || true
+          xcrun simctl launch "$DEV" rt.emefka.dublicat; sleep 10
+          shot 2-mediathek
           ls -la shots
 
       - uses: actions/upload-artifact@v4
