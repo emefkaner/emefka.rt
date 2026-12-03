@@ -5,11 +5,13 @@ on:
     paths:
       - 'dublicat/**'
       - 'dublicat-app/**'
+      - 'dublicat-ios/**'
       - '.github/workflows/native-apps.yml'
   pull_request:
     paths:
       - 'dublicat/**'
       - 'dublicat-app/**'
+      - 'dublicat-ios/**'
       - '.github/workflows/native-apps.yml'
   workflow_dispatch:
 
@@ -17,6 +19,82 @@ permissions:
   contents: read
 
 jobs:
+  swiftui:
+    name: iOS SwiftUI (Xcode 27.1)
+    runs-on: xcode-27
+    defaults:
+      run:
+        working-directory: dublicat-ios
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Xcode 27.1 auswaehlen
+        run: |
+          X=$(ls -d /Applications/Xcode_27.1*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$X" ]; then echo "::error::Xcode 27.1 ist auf diesem Runner nicht installiert"; exit 1; fi
+          sudo xcode-select -s "$X"
+          xcodebuild -version
+
+      - name: Fuer iPhone bauen (ohne Signatur)
+        run: |
+          set -o pipefail
+          xcodebuild -project Dublicat.xcodeproj -scheme Dublicat -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|unavailable)|BUILD" || true
+          grep -q "BUILD SUCCEEDED" build.log
+
+      - name: SDK-Stempel pruefen (muss 27.1 oder neuer sein)
+        run: |
+          BIN=build/Build/Products/Release-iphoneos/DUBLICAT.app/DUBLICAT
+          SDK=$(otool -l "$BIN" | awk '/LC_BUILD_VERSION/{f=1} f && $1=="sdk"{print $2; exit}')
+          echo "SDK: $SDK"
+          python3 -c "import sys; v=tuple(map(int,'$SDK'.split('.'))); sys.exit(0 if v>=(27,1) else 1)"
+
+      - name: IPA packen
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/DUBLICAT.app Payload/
+          zip -qry DUBLICAT-SwiftUI-unsigniert.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DUBLICAT-SwiftUI-iOS-unsigniert
+          path: dublicat-ios/DUBLICAT-SwiftUI-unsigniert.ipa
+          if-no-files-found: error
+
+      - name: Im Simulator starten und Bildschirmfotos machen
+        continue-on-error: true
+        run: |
+          set -x
+          xcrun simctl list devicetypes | grep -i -E "duo|iphone 1[78]" || true
+          DEV=$(xcrun simctl list devices available | grep -i "iPhone Duo" | head -n1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          [ -z "$DEV" ] && DEV=$(xcrun simctl list devices available | grep -E "iPhone" | head -n1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "Geraet: $DEV"
+          xcodebuild -project Dublicat.xcodeproj -scheme Dublicat -configuration Debug \
+            -destination "id=$DEV" -derivedDataPath simbuild build -quiet
+          xcrun simctl boot "$DEV" || true
+          xcrun simctl bootstatus "$DEV" -b
+          xcrun simctl install "$DEV" simbuild/Build/Products/Debug-iphonesimulator/DUBLICAT.app
+          mkdir -p shots
+          xcrun simctl launch "$DEV" rt.emefka.dublicat; sleep 6
+          xcrun simctl io "$DEV" screenshot shots/1-start.png
+          xcrun simctl privacy "$DEV" grant photos rt.emefka.dublicat
+          xcrun simctl terminate "$DEV" rt.emefka.dublicat || true
+          xcrun simctl launch "$DEV" rt.emefka.dublicat; sleep 8
+          xcrun simctl io "$DEV" screenshot shots/2-home.png
+          xcrun simctl io "$DEV" screenshot --display=primary-1 shots/3-home-inner.png || true
+          ls -la shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: DUBLICAT-SwiftUI-Simulator-Bilder
+          path: |
+            dublicat-ios/shots
+            dublicat-ios/build.log
+          if-no-files-found: ignore
+
   ios:
     name: iOS (Xcode 27.1, iPhone Duo)
     # Xcode 27.1 / iOS 27.1 SDK: nur damit fuellt die App beide Displays des iPhone Duo.
