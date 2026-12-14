@@ -233,7 +233,7 @@ struct CleanupView: View {
     private func dayInfo(_ day: DayGroup, rest: [Pile]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(Format.date(day.date)).font(.system(size: 26, weight: .heavy, design: .rounded))
-            Text("\(day.items.count) Fotos · \(rest.count) Stapel offen").foregroundStyle(Theme.ink2)
+            Text("\(Format.count(day.items.count, "Foto", "Fotos")) · \(rest.count) Stapel offen").foregroundStyle(Theme.ink2)
             Text("Nach rechts wischen legt beiseite, nach links behält. Schütteln macht den letzten Schritt rückgängig.")
                 .font(.footnote).foregroundStyle(Theme.ink3)
         }
@@ -267,7 +267,7 @@ struct CleanupView: View {
                     deleting = false
                 }
             } label: {
-                Label(aside > 0 ? "Löschen · \(aside) Fotos · \(Format.bytes(bytes))" : "Monat abschließen",
+                Label(aside > 0 ? "Löschen · \(Format.count(aside, "Foto", "Fotos")) · \(Format.bytes(bytes))" : "Monat abschließen",
                       systemImage: aside > 0 ? "trash" : "checkmark.seal")
                     .frame(maxWidth: .infinity)
             }

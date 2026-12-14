@@ -127,7 +127,7 @@ struct ShelfView: View {
                             Text("Aufräumen").font(.footnote.weight(.heavy)).foregroundStyle(Theme.accent)
                             Text(Day.monthTitle(month.id)).font(.system(size: 24, weight: .heavy, design: .rounded))
                                 .foregroundStyle(Theme.ink)
-                            Text("\(month.items.count.formatted()) unsortierte Fotos").font(.subheadline).foregroundStyle(Theme.ink2)
+                            Text(Format.count(month.items.count, "unsortiertes Foto", "unsortierte Fotos")).font(.subheadline).foregroundStyle(Theme.ink2)
                         }
                         Spacer()
                         Image(systemName: "sparkles").font(.title).foregroundStyle(Theme.accent)

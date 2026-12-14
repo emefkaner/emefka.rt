@@ -96,6 +96,10 @@ jobs:
             xcrun simctl launch "$DEV" rt.emefka.dublicat -DublicatOpen "$view"; sleep 25
             shot "4-$view"
           done
+          # Regal noch einmal, jetzt mit fertig eingerichteter Mediathek
+          xcrun simctl terminate "$DEV" rt.emefka.dublicat || true
+          xcrun simctl launch "$DEV" rt.emefka.dublicat; sleep 20
+          shot 5-regal
           ls -la shots
 
       - uses: actions/upload-artifact@v4

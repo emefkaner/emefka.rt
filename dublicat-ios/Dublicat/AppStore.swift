@@ -27,6 +27,9 @@ final class AppStore {
     var viewer: ViewerTarget?
 
     @ObservationIgnored private var assets: [String: PHAsset] = [:]
+    @ObservationIgnored private var watcher: LibraryWatcher?
+    @ObservationIgnored private var reloadPending = false
+    @ObservationIgnored private var screenshotOpened = false
     @ObservationIgnored private var hashes: [String: DHash] = [:]
 
     private static var storeURL: URL {
@@ -64,6 +67,11 @@ final class AppStore {
     }
 
     func reload() async {
+        if watcher == nil {
+            watcher = LibraryWatcher { [weak self] in
+                Task { @MainActor in self?.libraryChanged() }
+            }
+        }
         loading = items.isEmpty
         let result = await Task.detached(priority: .userInitiated) { Library.shared.fetchAll() }.value
         items = result.items
@@ -76,11 +84,24 @@ final class AppStore {
         await scheduleReminder()
     }
 
+    /// Mediathek hat sich geaendert (neue Fotos, ausserhalb geloescht, oder erst fertig eingerichtet):
+    /// kurz sammeln, dann neu lesen.
+    private func libraryChanged() {
+        guard !reloadPending else { return }
+        reloadPending = true
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            reloadPending = false
+            await reload()
+        }
+    }
+
     #if DEBUG
     /// Nur fuer Bildschirmfotos im Simulator: `-DublicatOpen book|cleanup` oeffnet direkt eine Ansicht.
     private func openForScreenshot() {
         let args = ProcessInfo.processInfo.arguments
-        guard let i = args.firstIndex(of: "-DublicatOpen"), i + 1 < args.count else { return }
+        guard !screenshotOpened, let i = args.firstIndex(of: "-DublicatOpen"), i + 1 < args.count else { return }
+        screenshotOpened = true
         switch args[i + 1] {
         case "book":
             if let y = years.first { openBook = .year(y) }

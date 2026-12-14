@@ -114,6 +114,10 @@ struct ProgressBar: View {
 }
 
 enum Format {
+    /// "1 Foto" / "3 Fotos" – Einzahl und Mehrzahl richtig.
+    static func count(_ n: Int, _ one: String, _ many: String) -> String {
+        "\(n.formatted()) \(n == 1 ? one : many)"
+    }
     static func bytes(_ b: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: b, countStyle: .file)
     }

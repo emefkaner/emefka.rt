@@ -177,3 +177,18 @@ final class Library: @unchecked Sendable {
         PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: vc)
     }
 }
+
+/// Meldet Aenderungen der Fotomediathek an die App.
+final class LibraryWatcher: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable {
+    private let onChange: @Sendable () -> Void
+
+    init(_ onChange: @escaping @Sendable () -> Void) {
+        self.onChange = onChange
+        super.init()
+        PHPhotoLibrary.shared().register(self)
+    }
+
+    deinit { PHPhotoLibrary.shared().unregisterChangeObserver(self) }
+
+    func photoLibraryDidChange(_ changeInstance: PHChange) { onChange() }
+}

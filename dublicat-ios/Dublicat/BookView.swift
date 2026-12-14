@@ -169,7 +169,7 @@ struct BookView: View {
                 .foregroundStyle(Theme.ink)
             }
             .accessibilityHint("Titel ändern")
-            Text("\(store.bookItems(kind).count.formatted()) Fotos · \(pages.count - 1) Seiten")
+            Text("\(Format.count(store.bookItems(kind).count, "Foto", "Fotos")) · \(Format.count(pages.count - 1, "Seite", "Seiten"))")
                 .foregroundStyle(Theme.ink2)
             Button("Titelbild wählen") { pickingCover = true }
                 .font(.subheadline.weight(.semibold))
@@ -235,7 +235,7 @@ struct MonthPage: View {
                         .font(.footnote.weight(.bold)).foregroundStyle(Theme.keep)
                 }
             }
-            Text("\(all.count.formatted()) Fotos · \(open.formatted()) unsortiert")
+            Text("\(Format.count(all.count, "Foto", "Fotos")) · \(open.formatted()) unsortiert")
                 .font(.subheadline).foregroundStyle(Theme.ink2)
 
             let cols = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
