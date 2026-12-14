@@ -56,9 +56,13 @@ final class Library: @unchecked Sendable {
                 isVideo: asset.mediaType == .video,
                 duration: asset.duration,
                 isScreenshot: asset.mediaSubtypes.contains(.photoScreenshot),
+                isScreenRecording: asset.mediaSubtypes.contains(.videoScreenRecording),
+                isBurst: asset.representsBurst,
+                isFavorite: asset.isFavorite,
                 width: asset.pixelWidth,
                 height: asset.pixelHeight,
-                monthKey: Day.monthKey(date)
+                monthKey: Day.monthKey(date),
+                dayKey: Day.key(date)
             ))
             assets[asset.localIdentifier] = asset
         }

@@ -13,53 +13,45 @@ struct DublicatApp: App {
     }
 }
 
+/// Oberste Ebene: Regal, darueber Buch, Aufraeumen und Vollbild.
+/// Jede Ebene praesentiert nur, was direkt ueber ihr liegt.
 struct RootView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.horizontalSizeClass) private var hSize
-    @Environment(\.verticalSizeClass) private var vSize
     @Environment(\.scenePhase) private var scenePhase
-
-    /// Aufgeklapptes iPhone Duo (und iPad): in beiden Richtungen "regular".
-    private var wide: Bool { hSize == .regular && vSize == .regular }
 
     var body: some View {
         @Bindable var store = store
         Group {
             if !store.canRead {
                 OnboardingView()
-            } else if wide {
-                WideLayout()
             } else {
-                TabLayout()
+                ShelfView()
             }
         }
         .background(Theme.bg.ignoresSafeArea())
-        .fullScreenCover(item: $store.session) { s in
-            SwipeView(session: s).environment(store)
+        .fullScreenCover(item: $store.openBook) { kind in
+            BookView(kind: kind)
+                .environment(store)
+                .presentsCleanup()
+                .presentsViewer(when: { store.cleanup == nil })
         }
-        .fullScreenCover(item: $store.compare) { c in
-            CompareView(set: c).environment(store)
+        .fullScreenCover(item: Binding(
+            get: { store.openBook == nil ? store.cleanup : nil },
+            set: { store.cleanup = $0 })) { target in
+            CleanupView(target: target)
+                .environment(store)
+                .presentsViewer(when: { true })
         }
+        .presentsViewer(when: { store.openBook == nil && store.cleanup == nil })
         .overlay(alignment: .bottom) {
             if let t = store.toast {
                 ToastView(text: t)
-                    .padding(.bottom, 90)
+                    .padding(.bottom, 40)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .task(id: t) {
-                        try? await Task.sleep(for: .seconds(2.2))
+                        try? await Task.sleep(for: .seconds(2))
                         withAnimation { store.toast = nil }
                     }
-            }
-        }
-        .overlay {
-            if let p = store.similarProgress {
-                VStack(spacing: 12) {
-                    ProgressView(value: p)
-                    Text("Ähnliche Fotos werden gesucht…").font(.headline)
-                }
-                .padding(24)
-                .frame(maxWidth: 320)
-                .card()
             }
         }
         .animation(.easeOut(duration: 0.25), value: store.toast)
@@ -69,61 +61,33 @@ struct RootView: View {
     }
 }
 
-/// iPhone (und Duo zugeklappt): unten Tabs.
-struct TabLayout: View {
+private struct CleanupHost: ViewModifier {
     @Environment(AppStore.self) private var store
 
-    var body: some View {
+    func body(content: Content) -> some View {
         @Bindable var store = store
-        TabView(selection: $store.tab) {
-            NavigationStack { HomeView() }
-                .tabItem { Label("Sortieren", systemImage: "rectangle.stack") }
-                .tag(AppTab.sort)
-            NavigationStack { ArchiveView() }
-                .tabItem { Label("Archiv", systemImage: "archivebox") }
-                .badge(store.archived.count)
-                .tag(AppTab.archive)
-            NavigationStack { FavoritesView() }
-                .tabItem { Label("Favoriten", systemImage: "star") }
-                .tag(AppTab.favorites)
-            NavigationStack { StatsView() }
-                .tabItem { Label("Fortschritt", systemImage: "flame") }
-                .tag(AppTab.stats)
+        content.fullScreenCover(item: $store.cleanup) { target in
+            CleanupView(target: target)
+                .environment(store)
+                .presentsViewer(when: { true })
         }
     }
 }
 
-/// iPhone Duo aufgeklappt: links Sortieren, rechts die anderen Bereiche.
-/// Die Luecke zwischen den Spalten liegt auf dem Falz.
-struct WideLayout: View {
+private struct ViewerHost: ViewModifier {
+    let when: () -> Bool
     @Environment(AppStore.self) private var store
 
-    var body: some View {
-        @Bindable var store = store
-        HStack(spacing: Theme.foldGap) {
-            NavigationStack { HomeView() }
-                .frame(maxWidth: .infinity)
-            NavigationStack {
-                Group {
-                    switch store.tab {
-                    case .favorites: FavoritesView()
-                    case .stats: StatsView()
-                    default: ArchiveView()
-                    }
-                }
-                .safeAreaInset(edge: .top) {
-                    Picker("Bereich", selection: $store.tab) {
-                        Text("Archiv").tag(AppTab.archive)
-                        Text("Favoriten").tag(AppTab.favorites)
-                        Text("Fortschritt").tag(AppTab.stats)
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-                    .padding(.top, 6)
-                }
-            }
-            .frame(maxWidth: .infinity)
+    func body(content: Content) -> some View {
+        content.fullScreenCover(item: Binding(
+            get: { when() ? store.viewer : nil },
+            set: { store.viewer = $0 })) { target in
+            PhotoViewer(target: target).environment(store)
         }
-        .onAppear { if store.tab == .sort { store.tab = .archive } }
     }
+}
+
+extension View {
+    func presentsCleanup() -> some View { modifier(CleanupHost()) }
+    func presentsViewer(when: @escaping () -> Bool) -> some View { modifier(ViewerHost(when: when)) }
 }

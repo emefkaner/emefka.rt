@@ -15,8 +15,8 @@ struct ArchiveView: View {
                 Text("\(Format.count(list.count, "Medium", "Medien")) · \(Format.bytes(bytes))")
                     .foregroundStyle(Theme.ink2)
                 if list.isEmpty {
-                    EmptyState(symbol: "archivebox", title: "Das Archiv ist leer",
-                               text: "Alles, was du nach links wischst, landet hier. Erst wenn du das Archiv leerst, wird gelöscht.")
+                    EmptyState(symbol: "archivebox", title: "Nichts beiseitegelegt",
+                               text: "Alles, was du beim Aufräumen nach rechts wischst, landet hier. Gelöscht wird erst nach deiner Bestätigung.")
                 } else {
                     Button(role: .destructive) {
                         deleting = true
@@ -26,7 +26,7 @@ struct ArchiveView: View {
                             deleting = false
                         }
                     } label: {
-                        Label("Archiv leeren · \(Format.bytes(bytes)) freigeben", systemImage: "trash")
+                        Label("Alles löschen · \(Format.bytes(bytes)) freigeben", systemImage: "trash")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
@@ -39,7 +39,7 @@ struct ArchiveView: View {
             .padding(16)
         }
         .background(Theme.bg.ignoresSafeArea())
-        .navigationTitle("Archiv")
+        .navigationTitle("Beiseitegelegt")
         .toolbar {
             if !list.isEmpty {
                 Button(selection.count == list.count ? "Keine" : "Alle") {
@@ -109,7 +109,7 @@ struct FavoritesView: View {
                 Text(Format.count(list.count, "Medium", "Medien")).foregroundStyle(Theme.ink2)
                 if list.isEmpty {
                     EmptyState(symbol: "star", title: "Noch keine Favoriten",
-                               text: "Tippe beim Sortieren doppelt auf ein Foto oder nutze den Stern. Favoriten erscheinen auch in der Fotos-App.")
+                               text: "Tippe in der Vollbildansicht auf das Herz. Favoriten erscheinen auch in der Fotos-App.")
                 } else {
                     SelectableGrid(items: list, selection: $selection)
                 }

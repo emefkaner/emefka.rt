@@ -2,8 +2,9 @@ import SwiftUI
 import Photos
 import Observation
 import AVFoundation
+import UserNotifications
 
-/// Zentraler Zustand: Mediathek, Entscheidungen, Fortschritt.
+/// Zentraler Zustand: Mediathek, Entscheidungen, Buecher, Verlauf.
 @MainActor
 @Observable
 final class AppStore {
@@ -12,12 +13,18 @@ final class AppStore {
     var sizes: [String: Int64] = [:]
     var decisions: [String: Decision] = [:]
     var stats = Stats()
+    var books: [String: BookMeta] = [:]
+    var flipbooks: [Flipbook] = []
+    var cleaned: [String: CleanRecord] = [:]
+    var reminder = Reminder()
     var loading = false
     var toast: String?
-    var tab: AppTab = .sort
-    var session: SwipeSession?
-    var compare: CompareSet?
-    var similarProgress: Double?
+
+    // Was gerade geoeffnet ist.
+    var openBook: BookKind?
+    var cleanup: CleanupTarget?
+    var stamp: StampInfo?
+    var viewer: ViewerTarget?
 
     @ObservationIgnored private var assets: [String: PHAsset] = [:]
     @ObservationIgnored private var hashes: [String: DHash] = [:]
@@ -33,6 +40,10 @@ final class AppStore {
            let saved = try? JSONDecoder().decode(Persisted.self, from: data) {
             decisions = saved.decisions
             stats = saved.stats
+            books = saved.books
+            flipbooks = saved.flipbooks
+            cleaned = saved.cleaned
+            reminder = saved.reminder
         }
         if canRead { Task { await reload() } }
     }
@@ -59,6 +70,7 @@ final class AppStore {
         assets = result.assets
         loading = false
         computeSizes()
+        await scheduleReminder()
     }
 
     /// Dateigroessen im Hintergrund ermitteln, in Paketen, damit die Oberflaeche fluessig bleibt.
@@ -78,8 +90,8 @@ final class AppStore {
         }
     }
 
-    func asset(_ id: String) -> PHAsset? { assets[id] }
     func size(_ item: MediaItem) -> Int64 { sizes[item.id] ?? 0 }
+    func item(_ id: String) -> MediaItem? { items.first { $0.id == id } }
 
     /// `pixels`: Kantenlaenge in Bildpunkten (Punkte mal displayScale).
     func thumbnail(_ id: String, pixels: CGFloat) async -> UIImage? {
@@ -97,90 +109,218 @@ final class AppStore {
         return await Library.shared.playerItem(a)
     }
 
-    // MARK: Abgeleitete Listen
+    // MARK: Jahre, Monate, Tage
 
     func isUnsorted(_ item: MediaItem) -> Bool { decisions[item.id] == nil }
+
+    var years: [Int] { Array(Set(items.map(\.year))).sorted(by: >) }
+
+    func items(inYear year: Int) -> [MediaItem] { items.filter { $0.year == year } }
+
+    /// Monate eines Jahres, Januar zuerst (Reihenfolge im Buch).
+    func months(inYear year: Int) -> [MonthGroup] {
+        let list = items(inYear: year)
+        let grouped = Dictionary(grouping: list, by: \.monthKey)
+        return grouped.keys.sorted().map { key in
+            let monthItems = grouped[key]!.sorted { $0.date < $1.date }
+            return MonthGroup(id: key, date: monthItems[0].date, items: monthItems)
+        }
+    }
+
+    func monthItems(_ key: String) -> [MediaItem] {
+        items.filter { $0.monthKey == key }.sorted { $0.date < $1.date }
+    }
+
+    func days(_ monthKey: String) -> [DayGroup] {
+        let grouped = Dictionary(grouping: monthItems(monthKey), by: \.dayKey)
+        return grouped.keys.sorted().map { key in
+            let list = grouped[key]!
+            return DayGroup(id: key, date: list[0].date, items: list)
+        }
+    }
+
+    func unsortedCount(_ list: [MediaItem]) -> Int { list.reduce(0) { $0 + (decisions[$1.id] == nil ? 1 : 0) } }
+
+    /// Ein Tag ist geschafft, wenn ueber jedes Foto entschieden wurde.
+    func isDayCleared(_ list: [MediaItem]) -> Bool { !list.isEmpty && unsortedCount(list) == 0 }
+
+    func isMonthCleaned(_ key: String) -> Bool {
+        let list = monthItems(key)
+        return cleaned[key] != nil && unsortedCount(list) == 0
+    }
+
+    /// Der Monat mit den meisten unsortierten Fotos.
+    var suggestedMonth: MonthGroup? {
+        let grouped = Dictionary(grouping: items.filter(isUnsorted), by: \.monthKey)
+        guard let best = grouped.max(by: { a, b in
+            a.value.count == b.value.count ? a.key < b.key : a.value.count < b.value.count
+        }) else { return nil }
+        let list = best.value.sorted { $0.date < $1.date }
+        return MonthGroup(id: best.key, date: list[0].date, items: list)
+    }
+
+    /// Fotos vom heutigen Kalendertag aus frueheren Jahren, neueste zuerst.
+    var onThisDay: [MediaItem] {
+        let cal = Calendar.current
+        let now = cal.dateComponents([.year, .month, .day], from: .now)
+        return items.filter {
+            let c = cal.dateComponents([.year, .month, .day], from: $0.date)
+            return c.month == now.month && c.day == now.day && (c.year ?? 0) < (now.year ?? 0)
+        }
+    }
+
+    // MARK: Stapel aehnlicher Fotos
+
+    /// Fasst Serien und kurz hintereinander gemachte, aehnliche Fotos zu Stapeln zusammen.
+    /// Oben liegt das beste: Favorit zuerst, dann die groesste Datei, dann die hoechste Aufloesung.
+    func piles(for list: [MediaItem]) async -> [Pile] {
+        let sorted = list.sorted { $0.date < $1.date }
+        for item in sorted where !item.isVideo && hashes[item.id] == nil {
+            if let a = assets[item.id], let h = await Library.shared.hash(a) { hashes[item.id] = h }
+        }
+        var result: [[MediaItem]] = []
+        for item in sorted {
+            if var last = result.last, let prev = last.last, !item.isVideo, !prev.isVideo,
+               item.date.timeIntervalSince(prev.date) <= 90,
+               let a = hashes[item.id], let b = hashes[prev.id], a.distance(b) <= 22 {
+                last.append(item)
+                result[result.count - 1] = last
+            } else {
+                result.append([item])
+            }
+        }
+        return result.map { group in
+            Pile(items: group.sorted { a, b in
+                let fa = a.isFavorite || decisions[a.id]?.favorite == true
+                let fb = b.isFavorite || decisions[b.id]?.favorite == true
+                if fa != fb { return fa }
+                if size(a) != size(b) { return size(a) > size(b) }
+                return a.width * a.height > b.width * b.height
+            })
+        }
+    }
+
+    func sortPiles(_ piles: [Pile], by sort: CleanupSort) -> [Pile] {
+        switch sort {
+        case .date:
+            return piles.sorted { $0.best.date < $1.best.date }
+        case .size:
+            return piles.sorted { pileSize($0) > pileSize($1) }
+        case .suggested:
+            func score(_ p: Pile) -> Int {
+                let b = p.best
+                if b.isScreenshot || b.isScreenRecording { return 0 }
+                if p.isStack { return 1 }
+                if b.isVideo { return 2 }
+                return 3
+            }
+            return piles.sorted { a, b in
+                score(a) == score(b) ? pileSize(a) > pileSize(b) : score(a) < score(b)
+            }
+        }
+    }
+
+    func pileSize(_ p: Pile) -> Int64 { p.items.reduce(Int64(0)) { $0 + size($1) } }
+
+    // MARK: Entscheiden
+
+    private func set(_ ids: [String], _ verdict: Verdict) -> UndoStep {
+        var previous: [String: Decision?] = [:]
+        for id in ids {
+            previous[id] = decisions[id]
+            decisions[id] = Decision(verdict: verdict, favorite: decisions[id]?.favorite ?? false, time: .now)
+        }
+        let day = Day.key()
+        stats.days[day, default: 0] += ids.count
+        save()
+        return UndoStep(previous: previous, day: day, count: ids.count)
+    }
+
+    /// Nach rechts gewischt: beiseitelegen. Bei einem Stapel bleibt das beste Foto.
+    func setAside(_ pile: Pile) -> UndoStep {
+        var step = set(pile.items.dropFirst().map(\.id), .archive)
+        let keepBest = set([pile.best.id], pile.isStack ? .keep : .archive)
+        step = UndoStep(previous: step.previous.merging(keepBest.previous) { a, _ in a },
+                        day: step.day, count: step.count + keepBest.count)
+        return step
+    }
+
+    /// Nach links gewischt: alles im Stapel behalten.
+    func keep(_ pile: Pile) -> UndoStep { set(pile.items.map(\.id), .keep) }
+
+    /// Einzelentscheidung im geoeffneten Stapel.
+    func decide(_ item: MediaItem, _ verdict: Verdict) -> UndoStep { set([item.id], verdict) }
+
+    func undo(_ step: UndoStep) {
+        for (id, prev) in step.previous { decisions[id] = prev }
+        stats.days[step.day] = max(0, (stats.days[step.day] ?? step.count) - step.count)
+        save()
+    }
+
+    func toggleFavorite(_ item: MediaItem) {
+        let now = !(decisions[item.id]?.favorite ?? item.isFavorite)
+        var d = decisions[item.id] ?? Decision(verdict: .keep, favorite: now, time: .now)
+        d.favorite = now
+        if now { d.verdict = .keep }
+        decisions[item.id] = d
+        Task.detached { await Library.shared.setFavorite([item.id], now) }
+        save()
+    }
+
+    func setAsideIn(_ monthKey: String) -> [MediaItem] {
+        monthItems(monthKey).filter { decisions[$0.id]?.verdict == .archive }
+    }
+
+    /// Loescht die beiseitegelegten Fotos eines Monats ueber den Systemdialog und erzeugt den Stempel.
+    func finishMonth(_ monthKey: String) async {
+        let list = setAsideIn(monthKey)
+        var bytes: Int64 = 0
+        if !list.isEmpty {
+            do {
+                try await Library.shared.delete(list.map(\.id))
+            } catch {
+                toast = "Löschen abgebrochen"
+                return
+            }
+            bytes = list.reduce(Int64(0)) { $0 + size($1) }
+            remove(Set(list.map(\.id)))
+            stats.freed += bytes
+            stats.deleted += list.count
+        }
+        var record = cleaned[monthKey] ?? CleanRecord(date: .now, bytes: 0, count: 0)
+        record.date = .now
+        record.bytes += bytes
+        record.count += list.count
+        cleaned[monthKey] = record
+        save()
+        stamp = StampInfo(monthKey: monthKey, record: record, roomFor: roomFor(record.bytes))
+    }
+
+    /// Wie viele Fotos durchschnittlicher Groesse in den freien Platz passen.
+    func roomFor(_ bytes: Int64) -> Int {
+        let photos = items.filter { !$0.isVideo }.compactMap { sizes[$0.id] }.filter { $0 > 0 }
+        guard !photos.isEmpty else { return 0 }
+        let avg = photos.reduce(Int64(0), +) / Int64(photos.count)
+        return avg > 0 ? Int(bytes / avg) : 0
+    }
+
+    private func remove(_ ids: Set<String>) {
+        items.removeAll { ids.contains($0.id) }
+        for id in ids {
+            decisions[id] = nil
+            assets[id] = nil
+            sizes[id] = nil
+        }
+        for i in flipbooks.indices { flipbooks[i].ids.removeAll { ids.contains($0) } }
+    }
+
+    // MARK: Gesamtes Beiseitegelegte, Favoriten, Fortschritt
 
     var archived: [MediaItem] { items.filter { decisions[$0.id]?.verdict == .archive } }
     var kept: [MediaItem] { items.filter { decisions[$0.id]?.verdict == .keep } }
     var favorites: [MediaItem] {
-        items.filter { if let d = decisions[$0.id] { return d.verdict == .keep && d.favorite } else { return false } }
+        items.filter { decisions[$0.id]?.favorite ?? $0.isFavorite }
     }
-    var unsortedCount: Int { items.reduce(0) { $0 + (decisions[$1.id] == nil ? 1 : 0) } }
-
-    var collections: [MediaCollection] {
-        let cal = Calendar.current
-        let now = cal.dateComponents([.year, .month, .day], from: .now)
-        let onThisDay = items.filter {
-            let c = cal.dateComponents([.year, .month, .day], from: $0.date)
-            return c.month == now.month && c.day == now.day && (c.year ?? 0) < (now.year ?? 0)
-        }
-        return [
-            MediaCollection(id: "all", title: "Alle unsortierten", symbol: "square.stack.3d.up.fill", tint: Theme.keep, items: items),
-            MediaCollection(id: "random", title: "Zufällig", symbol: "shuffle", tint: Theme.fav, items: items, shuffle: true),
-            MediaCollection(id: "otd", title: "An diesem Tag", symbol: "calendar", tint: Theme.accent, items: onThisDay),
-            MediaCollection(id: "shots", title: "Screenshots", symbol: "iphone", tint: .blue, items: items.filter { $0.isScreenshot }),
-            MediaCollection(id: "videos", title: "Videos", symbol: "video.fill", tint: .purple, items: items.filter { $0.isVideo }),
-            MediaCollection(id: "big", title: "Größte Dateien", symbol: "externaldrive.fill", tint: .gray,
-                            items: items.sorted { (sizes[$0.id] ?? 0) > (sizes[$1.id] ?? 0) }),
-        ]
-    }
-
-    var monthGroups: [MonthGroup] {
-        var out: [MonthGroup] = []
-        var key: String?
-        var date = Date()
-        var bucket: [MediaItem] = []
-        for item in items {
-            if item.monthKey != key {
-                if let key, !bucket.isEmpty { out.append(MonthGroup(id: key, date: date, items: bucket)) }
-                key = item.monthKey
-                date = item.date
-                bucket = []
-            }
-            bucket.append(item)
-        }
-        if let key, !bucket.isEmpty { out.append(MonthGroup(id: key, date: date, items: bucket)) }
-        return out
-    }
-
-    // MARK: Wischen
-
-    func startSwipe(_ title: String, _ list: [MediaItem], shuffle: Bool = false) {
-        var queue = list.filter(isUnsorted)
-        if shuffle { queue.shuffle() }
-        guard !queue.isEmpty else {
-            toast = "Hier ist schon alles sortiert ✓"
-            return
-        }
-        session = SwipeSession(title: title, queue: queue)
-    }
-
-    @discardableResult
-    func decide(_ item: MediaItem, _ verdict: Verdict, favorite: Bool = false) -> HistoryEntry {
-        let previous = decisions[item.id]
-        let wasFav = previous?.favorite ?? false
-        if favorite && !wasFav { syncFavorite([item.id], true) }
-        decisions[item.id] = Decision(verdict: verdict, favorite: favorite || (verdict == .keep && wasFav), time: .now)
-        let day = Day.key()
-        stats.days[day, default: 0] += 1
-        if stats.days[day] == stats.goal { toast = "Tagesziel erreicht! 🎉" }
-        save()
-        return HistoryEntry(id: item.id, previous: previous, day: day)
-    }
-
-    func undo(_ h: HistoryEntry) {
-        if decisions[h.id]?.favorite == true && !(h.previous?.favorite ?? false) { syncFavorite([h.id], false) }
-        decisions[h.id] = h.previous
-        stats.days[h.day] = max(0, (stats.days[h.day] ?? 1) - 1)
-        save()
-    }
-
-    private func syncFavorite(_ ids: [String], _ value: Bool) {
-        Task.detached { await Library.shared.setFavorite(ids, value) }
-    }
-
-    // MARK: Archiv und Favoriten
 
     func restore(_ ids: Set<String>) {
         for id in ids { decisions[id] = nil }
@@ -188,17 +328,22 @@ final class AppStore {
     }
 
     func keep(_ ids: Set<String>) {
-        for id in ids { decisions[id] = Decision(verdict: .keep, favorite: false, time: .now) }
+        for id in ids { decisions[id] = Decision(verdict: .keep, favorite: decisions[id]?.favorite ?? false, time: .now) }
         save()
     }
 
     func unfavorite(_ ids: Set<String>) {
-        for id in ids { decisions[id]?.favorite = false }
-        syncFavorite(Array(ids), false)
+        for id in ids {
+            var d = decisions[id] ?? Decision(verdict: .keep, favorite: false, time: .now)
+            d.favorite = false
+            decisions[id] = d
+        }
+        let list = Array(ids)
+        Task.detached { await Library.shared.setFavorite(list, false) }
         save()
     }
 
-    /// Loescht das Archiv ueber den Systemdialog. Liefert freigegebene Bytes und Anzahl.
+    /// Loescht alles Beiseitegelegte aus allen Monaten.
     func emptyArchive() async -> (bytes: Int64, count: Int)? {
         let list = archived
         guard !list.isEmpty else { return nil }
@@ -208,68 +353,13 @@ final class AppStore {
             toast = "Löschen abgebrochen"
             return nil
         }
-        let ids = Set(list.map(\.id))
         let bytes = list.reduce(Int64(0)) { $0 + size($1) }
-        items.removeAll { ids.contains($0.id) }
-        for id in ids {
-            decisions[id] = nil
-            assets[id] = nil
-            sizes[id] = nil
-        }
+        remove(Set(list.map(\.id)))
         stats.freed += bytes
         stats.deleted += list.count
         save()
         return (bytes, list.count)
     }
-
-    // MARK: Aehnliche Fotos
-
-    func findSimilar() async {
-        let candidates = items.filter { !$0.isVideo && isUnsorted($0) }.sorted { $0.date < $1.date }
-        guard candidates.count > 1 else {
-            toast = "Keine ähnlichen Fotos gefunden"
-            return
-        }
-        similarProgress = 0
-        for (i, item) in candidates.enumerated() where hashes[item.id] == nil {
-            if let a = assets[item.id], let h = await Library.shared.hash(a) { hashes[item.id] = h }
-            if i % 20 == 0 { similarProgress = Double(i) / Double(candidates.count) }
-        }
-        similarProgress = nil
-
-        let list = candidates.filter { hashes[$0.id] != nil }
-        var parent = Array(list.indices)
-        func find(_ x: Int) -> Int {
-            var x = x
-            while parent[x] != x { parent[x] = parent[parent[x]]; x = parent[x] }
-            return x
-        }
-        func unite(_ a: Int, _ b: Int) { parent[find(a)] = find(b) }
-        var exact: [DHash: Int] = [:]
-        for i in list.indices {
-            let hi = hashes[list[i].id]!
-            if let j = exact[hi] { unite(i, j) } else { exact[hi] = i }
-            // Gleicher Fingerabdruck = Duplikat, egal wann. Aehnlich nur innerhalb von 30 Minuten.
-            var j = i + 1
-            while j < list.count, list[j].date.timeIntervalSince(list[i].date) <= 30 * 60 {
-                if hi.distance(hashes[list[j].id]!) <= 20 { unite(i, j) }
-                j += 1
-            }
-        }
-        var groups: [Int: [MediaItem]] = [:]
-        for i in list.indices { groups[find(i), default: []].append(list[i]) }
-        let result = groups.values
-            .filter { $0.count > 1 }
-            .map { group in group.sorted { a, b in size(a) > size(b) } }
-            .sorted { a, b in a[0].date > b[0].date }
-        if result.isEmpty {
-            toast = "Keine ähnlichen Fotos gefunden"
-        } else {
-            compare = CompareSet(groups: result)
-        }
-    }
-
-    // MARK: Fortschritt
 
     var today: Int { stats.days[Day.key()] ?? 0 }
 
@@ -309,11 +399,102 @@ final class AppStore {
     func resetProgress() {
         decisions = [:]
         stats = Stats(goal: stats.goal)
+        cleaned = [:]
         save()
     }
 
+    // MARK: Buecher
+
+    func title(for kind: BookKind) -> String {
+        if let t = books[kind.id]?.title, !t.isEmpty { return t }
+        switch kind {
+        case .year(let y): return String(y)
+        case .flipbook(let id): return flipbooks.first { $0.id == id }?.title ?? "Fotobuch"
+        }
+    }
+
+    func rename(_ kind: BookKind, to title: String) {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .flipbook(let id) = kind, let i = flipbooks.firstIndex(where: { $0.id == id }), !t.isEmpty {
+            flipbooks[i].title = t
+        }
+        books[kind.id, default: BookMeta()].title = t.isEmpty ? nil : t
+        save()
+    }
+
+    func bookItems(_ kind: BookKind) -> [MediaItem] {
+        switch kind {
+        case .year(let y):
+            return items(inYear: y).sorted { $0.date < $1.date }
+        case .flipbook(let id):
+            guard let book = flipbooks.first(where: { $0.id == id }) else { return [] }
+            let lookup = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            return book.ids.compactMap { lookup[$0] }
+        }
+    }
+
+    func cover(for kind: BookKind) -> MediaItem? {
+        if let id = books[kind.id]?.coverID, let item = item(id) { return item }
+        let list = bookItems(kind)
+        return list.first { $0.isFavorite || decisions[$0.id]?.favorite == true } ?? list.first
+    }
+
+    func setCover(_ kind: BookKind, _ item: MediaItem) {
+        books[kind.id, default: BookMeta()].coverID = item.id
+        save()
+    }
+
+    func addFlipbook(title: String, ids: [String]) -> Flipbook {
+        let book = Flipbook(title: title.isEmpty ? "Neues Fotobuch" : title, ids: ids)
+        flipbooks.insert(book, at: 0)
+        save()
+        return book
+    }
+
+    func updateFlipbook(_ id: String, ids: [String]) {
+        guard let i = flipbooks.firstIndex(where: { $0.id == id }) else { return }
+        flipbooks[i].ids = ids
+        save()
+    }
+
+    func deleteFlipbook(_ id: String) {
+        flipbooks.removeAll { $0.id == id }
+        books["book-\(id)"] = nil
+        save()
+    }
+
+    // MARK: Abendliche Erinnerung
+
+    func setReminder(_ r: Reminder) {
+        reminder = r
+        save()
+        Task { await scheduleReminder() }
+    }
+
+    func scheduleReminder() async {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ["evening"])
+        guard reminder.enabled else { return }
+        let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+        guard granted else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Zeit zum Aufräumen"
+        if let m = suggestedMonth {
+            content.body = "\(Day.monthTitle(m.id)) wartet: \(m.items.count.formatted()) Fotos sind noch unsortiert."
+        } else {
+            content.body = "Schau, ob ein Monat Platz für neue Fotos machen kann."
+        }
+        content.sound = .default
+        let trigger = UNCalendarNotificationTrigger(
+            dateMatching: DateComponents(hour: reminder.hour, minute: reminder.minute), repeats: true)
+        try? await center.add(UNNotificationRequest(identifier: "evening", content: content, trigger: trigger))
+    }
+
+    // MARK: Speichern
+
     private func save() {
-        let snapshot = Persisted(decisions: decisions, stats: stats)
+        let snapshot = Persisted(decisions: decisions, stats: stats, books: books,
+                                 flipbooks: flipbooks, cleaned: cleaned, reminder: reminder)
         if let data = try? JSONEncoder().encode(snapshot) {
             try? data.write(to: Self.storeURL, options: .atomic)
         }
