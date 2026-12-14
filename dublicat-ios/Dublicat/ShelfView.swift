@@ -166,7 +166,7 @@ struct ShelfView: View {
                     ForEach(store.years, id: \.self) { year in
                         let kind = BookKind.year(year)
                         Button { store.openBook = kind } label: {
-                            BookCover(kind: kind, subtitle: "\(store.items(inYear: year).count.formatted()) Fotos")
+                            BookCover(kind: kind, subtitle: Format.count(store.items(inYear: year).count, "Foto", "Fotos"))
                                 .frame(width: 190, height: 260)
                         }
                         .buttonStyle(.plain)
@@ -233,7 +233,7 @@ struct ShelfView: View {
                     ForEach(store.flipbooks) { book in
                         let kind = BookKind.flipbook(book.id)
                         Button { store.openBook = kind } label: {
-                            BookCover(kind: kind, subtitle: "\(book.ids.count) Fotos")
+                            BookCover(kind: kind, subtitle: Format.count(book.ids.count, "Foto", "Fotos"))
                                 .frame(width: 120, height: 160)
                         }
                         .buttonStyle(.plain)

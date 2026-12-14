@@ -524,7 +524,7 @@ final class AppStore {
         let content = UNMutableNotificationContent()
         content.title = "Zeit zum Aufräumen"
         if let m = suggestedMonth {
-            content.body = "\(Day.monthTitle(m.id)) wartet: \(m.items.count.formatted()) Fotos sind noch unsortiert."
+            content.body = "\(Day.monthTitle(m.id)) wartet: \(m.items.count == 1 ? "1 Foto ist" : "\(m.items.count.formatted()) Fotos sind") noch unsortiert."
         } else {
             content.body = "Schau, ob ein Monat Platz für neue Fotos machen kann."
         }
