@@ -313,6 +313,7 @@ final class AppStore {
         cleaned[monthKey] = record
         save()
         stamp = StampInfo(monthKey: monthKey, record: record, roomFor: roomFor(record.bytes))
+        Task { await scheduleReminder(ask: true) }
     }
 
     /// Wie viele Fotos durchschnittlicher Groesse in den freien Platz passen.
@@ -490,10 +491,13 @@ final class AppStore {
         Task { await scheduleReminder() }
     }
 
-    func scheduleReminder() async {
+    /// `ask`: nur dann nach der Mitteilungs-Erlaubnis fragen, wenn der Nutzer gerade etwas getan hat
+    /// (Erinnerung eingestellt oder ersten Monat abgeschlossen) – nicht schon beim ersten Start.
+    func scheduleReminder(ask: Bool = false) async {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: ["evening"])
         guard reminder.enabled else { return }
+        if !ask, await center.notificationSettings().authorizationStatus == .notDetermined { return }
         let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
         guard granted else { return }
         let content = UNMutableNotificationContent()

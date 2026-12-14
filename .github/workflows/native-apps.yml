@@ -88,8 +88,9 @@ jobs:
           xcrun simctl terminate "$DEV" rt.emefka.dublicat || true
           xcrun simctl launch "$DEV" rt.emefka.dublicat; sleep 10
           shot 2-mediathek
-          sleep 20
-          shot 3-mediathek-30s
+          # Der frische Simulator richtet seine Fotomediathek beim ersten Zugriff erst ein.
+          sleep 80
+          shot 3-mediathek-90s
           for view in book cleanup; do
             xcrun simctl terminate "$DEV" rt.emefka.dublicat || true
             xcrun simctl launch "$DEV" rt.emefka.dublicat -DublicatOpen "$view"; sleep 25
