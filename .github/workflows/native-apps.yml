@@ -88,6 +88,13 @@ jobs:
           xcrun simctl terminate "$DEV" rt.emefka.dublicat || true
           xcrun simctl launch "$DEV" rt.emefka.dublicat; sleep 10
           shot 2-mediathek
+          sleep 20
+          shot 3-mediathek-30s
+          for view in book cleanup; do
+            xcrun simctl terminate "$DEV" rt.emefka.dublicat || true
+            xcrun simctl launch "$DEV" rt.emefka.dublicat -DublicatOpen "$view"; sleep 25
+            shot "4-$view"
+          done
           ls -la shots
 
       - uses: actions/upload-artifact@v4

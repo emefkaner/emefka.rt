@@ -70,8 +70,27 @@ final class AppStore {
         assets = result.assets
         loading = false
         computeSizes()
+        #if DEBUG
+        openForScreenshot()
+        #endif
         await scheduleReminder()
     }
+
+    #if DEBUG
+    /// Nur fuer Bildschirmfotos im Simulator: `-DublicatOpen book|cleanup` oeffnet direkt eine Ansicht.
+    private func openForScreenshot() {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-DublicatOpen"), i + 1 < args.count else { return }
+        switch args[i + 1] {
+        case "book":
+            if let y = years.first { openBook = .year(y) }
+        case "cleanup":
+            if let key = items.first?.monthKey { cleanup = CleanupTarget(monthKey: key) }
+        default:
+            break
+        }
+    }
+    #endif
 
     /// Dateigroessen im Hintergrund ermitteln, in Paketen, damit die Oberflaeche fluessig bleibt.
     private func computeSizes() {
