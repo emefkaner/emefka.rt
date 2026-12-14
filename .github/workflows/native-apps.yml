@@ -183,9 +183,29 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
 
       - name: Abhaengigkeiten
         run: npm ci
+
+      - name: Maven Central ueber Googles Spiegel (Maven Central drosselt Runner mit HTTP 429)
+        run: |
+          mkdir -p ~/.gradle
+          cat > ~/.gradle/init.gradle <<'GRADLE'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def swap = { RepositoryHandler repos ->
+              repos.all { r ->
+                  if (r instanceof MavenArtifactRepository && r.url.toString().contains('repo.maven.apache.org')) {
+                      r.url = mirror
+                  }
+              }
+          }
+          settingsEvaluated { s -> swap(s.pluginManagement.repositories) }
+          allprojects {
+              buildscript { swap(repositories) }
+              swap(repositories)
+          }
+          GRADLE
 
       - name: Web-App in das Android-Projekt kopieren
         run: npx cap sync android
