@@ -1,0 +1,106 @@
+name: TestFlight
+
+# Laedt die SwiftUI-App (dublicat-ios) zu TestFlight hoch.
+# Laeuft nur, wenn diese vier Repository-Secrets gesetzt sind:
+#   APPLE_TEAM_ID    – Team-ID aus developer.apple.com → Membership (10 Zeichen)
+#   ASC_KEY_ID       – Schluessel-ID des App-Store-Connect-API-Schluessels
+#   ASC_ISSUER_ID    – Issuer-ID (steht ueber der Schluesselliste)
+#   ASC_KEY_P8       – kompletter Inhalt der .p8-Datei (inkl. BEGIN/END-Zeilen)
+# Signiert wird automatisch ueber den API-Schluessel (Cloud-Signing), kein Zertifikat noetig.
+
+on:
+  push:
+    branches: [claude/foto-ausmisten-webapp, main]
+    paths:
+      - "dublicat-ios/**"
+      - ".github/workflows/testflight.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    name: Build hochladen (TestFlight)
+    runs-on: xcode-27
+    defaults:
+      run:
+        working-directory: dublicat-ios
+    env:
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - name: Secrets vorhanden?
+        id: check
+        working-directory: .
+        run: |
+          if [ -n "$TEAM_ID" ] && [ -n "$KEY_ID" ] && [ -n "$ISSUER_ID" ] && [ -n "$KEY_P8" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::TestFlight uebersprungen – Secrets APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 fehlen."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v5
+        if: steps.check.outputs.ok == 'true'
+
+      - name: Xcode 27.1 auswaehlen
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          X=$(ls -d /Applications/Xcode_27.1*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$X" ]; then echo "::error::Xcode 27.1 ist auf diesem Runner nicht installiert"; exit 1; fi
+          sudo xcode-select -s "$X"
+          xcodebuild -version
+
+      - name: API-Schluessel ablegen
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8"
+          chmod 600 "$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8"
+
+      - name: Archivieren (signiert)
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          set -o pipefail
+          xcodebuild archive -project Dublicat.xcodeproj -scheme Dublicat -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/DUBLICAT.xcarchive \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8" \
+            -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
+            2>&1 | tee archive.log | grep -E "error:|ARCHIVE" || true
+          grep -q "ARCHIVE SUCCEEDED" archive.log
+
+      - name: Zu App Store Connect / TestFlight hochladen
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          set -o pipefail
+          cat > ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>testFlightInternalTestingOnly</key><true/>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath build/DUBLICAT.xcarchive \
+            -exportOptionsPlist ExportOptions.plist -exportPath build/export \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8" \
+            -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
+            2>&1 | tee export.log | grep -E "error:|Upload|EXPORT" || true
+          grep -q "EXPORT SUCCEEDED" export.log
+          echo "::notice::Build ${{ github.run_number }} ist hochgeladen. In TestFlight erscheint er nach der Verarbeitung (meist 5–20 Minuten)."
+
+      - name: Schluessel entfernen
+        if: always() && steps.check.outputs.ok == 'true'
+        run: rm -rf "$RUNNER_TEMP/keys"
